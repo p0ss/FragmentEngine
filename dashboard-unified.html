@@ -455,7 +455,7 @@
                         const topicPages = await tsSearch('content_pages', {
                             q: '*',
                             query_by: 'title',
-                            filter_by: `life_events:=${topicFilter}`,
+                            filter_by: `life_events:=\`${topicFilter}\``,
                             include_fields: 'url',
                             per_page: 250
                         });

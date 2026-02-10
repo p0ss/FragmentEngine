@@ -366,7 +366,7 @@
       
       try {
         // Fetch pages to get life event associations
-        const pageResponse = await fetch(`${API}/api/pages/search?life_event=${focusEvent || ''}&per_page=500`);
+        const pageResponse = await fetch(`${API}/api/pages/search?life_event=${focusEvent || ''}&per_page=250`);
         if (pageResponse.ok) {
           const pageData = await pageResponse.json();
           pageData.results?.forEach(page => {
