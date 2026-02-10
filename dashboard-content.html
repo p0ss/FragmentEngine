@@ -525,55 +525,42 @@
             async function loadPageData() {
                 setLoading(true);
                 try {
-                    // Search for fragments related to this page - include reading_level and content_hash
-                    // If we have a URL param, filter by page_url for exact match
+                    // Get the base page URL (without hash or query params) to find fragments on this page
+                    let baseUrl = (urlParamPage || selectedPage.url || '').split('#')[0].split('?')[0];
+
+                    // Also try stripping query params more thoroughly
+                    try {
+                        const u = new URL(urlParamPage || selectedPage.url || '');
+                        baseUrl = u.origin + u.pathname;
+                    } catch (e) {}
+
+                    console.log('Loading fragments for page_url:', baseUrl);
+
+                    // Search for fragments by filtering on page_url directly
                     const fragQuery = {
                         q: '*',
-                        query_by: 'title,content_text',
+                        query_by: 'title',
                         include_fields: 'id,url,title,content_text,reading_level,content_hash,last_seen_at,page_url,page_hierarchy,hierarchy_lvl0,hierarchy_lvl1,hierarchy_lvl2,hierarchy_lvl3,component_type',
                         per_page: 100
                     };
 
-                    // Get the base page URL (without hash) to find fragments on this page
-                    const baseUrl = (urlParamPage || selectedPage.url || '').split('#')[0];
-
-                    // If we have a base URL, search title for keywords from URL path
+                    // Filter by page_url if we have a base URL
                     if (baseUrl) {
-                        try {
-                            const urlPath = new URL(baseUrl).pathname;
-                            const keywords = urlPath.split('/').filter(p => p && p.length > 3).slice(-2).join(' ');
-                            if (keywords) {
-                                fragQuery.q = keywords;
-                            }
-                        } catch (e) {}
-                    } else if (selectedPage.title) {
-                        fragQuery.q = selectedPage.title;
+                        fragQuery.filter_by = `page_url:=\`${baseUrl}\``;
                     }
 
-                    const fragData = await tsSearch('content_fragments', fragQuery);
+                    let fragData = await tsSearch('content_fragments', fragQuery);
+                    console.log('Fragments found with page_url filter:', fragData.found);
 
-                    // Helper to get URL path without query params or hash
-                    function getUrlPath(url) {
-                        try {
-                            const u = new URL(url);
-                            return u.origin + u.pathname;
-                        } catch {
-                            return url.split('?')[0].split('#')[0];
-                        }
+                    // If no results with exact match, try without trailing slash or with it
+                    if ((!fragData.hits || fragData.hits.length === 0) && baseUrl) {
+                        const altUrl = baseUrl.endsWith('/') ? baseUrl.slice(0, -1) : baseUrl + '/';
+                        fragQuery.filter_by = `page_url:=\`${altUrl}\``;
+                        fragData = await tsSearch('content_fragments', fragQuery);
+                        console.log('Fragments found with alt URL:', fragData.found);
                     }
 
-                    // Filter client-side to match fragments from this specific page URL
-                    // Must strip both hash AND query params for comparison
-                    const baseUrlPath = getUrlPath(baseUrl);
                     const fragmentList = (fragData.hits || [])
-                        .filter(hit => {
-                            if (!baseUrl) return true;
-                            const fragUrlPath = getUrlPath(hit.document.url || '');
-                            // Match if URL paths match or one contains the other
-                            return fragUrlPath === baseUrlPath ||
-                                   fragUrlPath.startsWith(baseUrlPath) ||
-                                   baseUrlPath.startsWith(fragUrlPath);
-                        })
                         .slice(0, 100)
                         .map((hit, i) => ({
                             id: hit.document.id || i,

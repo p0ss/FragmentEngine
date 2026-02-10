@@ -409,6 +409,8 @@
             });
             const [alerts, setAlerts] = useState([]);
             const [searchQuery, setSearchQuery] = useState('');
+            const [hideDuplicates, setHideDuplicates] = useState(true);
+            const [allFragments, setAllFragments] = useState([]); // Store all fragments before dedup
             const chartRef = useRef(null);
             const chartInstance = useRef(null);
 
@@ -494,55 +496,76 @@
                     // Get page URL paths for matching
                     const pageUrlPaths = pageUrls.map(u => getUrlPath(u));
 
-                    // Fetch fragments without sorting (to get mix of all platforms), then filter and sort client-side
+                    // Fetch fragments - search for actual content, not boilerplate alerts
                     console.log('Loading fragments for platform:', selectedPlatform);
+
+                    // Boilerplate titles to filter out
+                    const boilerplateTitles = [
+                        'important information', 'we have multiple system updates',
+                        'skip to main content', 'navigation', 'menu', 'footer',
+                        'search', 'sign in', 'log in', 'breadcrumb'
+                    ];
+                    const isBoilerplate = (title) => {
+                        const t = (title || '').toLowerCase().trim();
+                        return boilerplateTitles.some(bp => t.includes(bp)) || t.length < 3;
+                    };
+
+                    // Use site_hierarchy filter to efficiently get fragments from this host
+                    // Combined with component_type filter to exclude alerts
+                    console.log('Fetching fragments for platform:', selectedPlatform);
 
                     const fragData = await tsSearch('content_fragments', {
                         q: '*',
                         query_by: 'title,content_text',
-                        include_fields: 'id,title,url,reading_level,content_text',
+                        include_fields: 'id,title,url,reading_level,content_text,component_type,page_url',
+                        filter_by: `site_hierarchy:${selectedPlatform} && component_type:[content,form,table,card]`,
                         per_page: 250
                     });
-                    console.log('Fetched fragments:', fragData.found, 'total,', fragData.hits?.length, 'returned');
+                    console.log('Fetched fragments:', fragData.found, 'total for', selectedPlatform, ',', fragData.hits?.length, 'returned');
 
-                    // Filter to fragments matching this platform URL
+                    // Filter out boilerplate titles
                     let platformFragments = (fragData.hits || [])
-                        .filter(hit => (hit.document.url || '').includes(selectedPlatform));
-                    console.log('After platform filter:', platformFragments.length, 'matches for', selectedPlatform);
+                        .filter(hit => !isBoilerplate(hit.document.title));
+                    console.log('After boilerplate filter:', platformFragments.length, 'matches');
 
-                    // If no results in default order, try with last_seen_at:desc (gets different fragments)
+                    // If no results with component filter, try without it
                     if (platformFragments.length === 0) {
-                        console.log('No matches, trying with last_seen_at sort...');
+                        console.log('No matches, trying without component_type filter...');
                         const fragData2 = await tsSearch('content_fragments', {
                             q: '*',
                             query_by: 'title,content_text',
-                            include_fields: 'id,title,url,reading_level,content_text',
-                            sort_by: 'last_seen_at:desc',
+                            include_fields: 'id,title,url,reading_level,content_text,component_type,page_url',
+                            filter_by: `site_hierarchy:${selectedPlatform}`,
                             per_page: 250
                         });
                         platformFragments = (fragData2.hits || [])
-                            .filter(hit => (hit.document.url || '').includes(selectedPlatform));
+                            .filter(hit => !isBoilerplate(hit.document.title));
                         console.log('After fallback search:', platformFragments.length, 'matches');
                     }
 
-                    // Map to objects, deduplicate by title, and sort by reading level
-                    const seenTitles = new Set();
-                    platformFragments = platformFragments
+                    // Map to objects and sort by reading level
+                    const mappedFragments = platformFragments
                         .map(hit => ({
                             id: hit.document.id,
                             title: hit.document.title || 'Untitled',
                             url: hit.document.url,
+                            page_url: hit.document.page_url || hit.document.url?.split('#')[0],
                             reading_level: hit.document.reading_level || 8,
                             preview: (hit.document.content_text || '').slice(0, 100)
                         }))
-                        .filter(f => {
-                            // Deduplicate by title (keep first occurrence)
-                            const titleKey = f.title.toLowerCase().trim();
-                            if (seenTitles.has(titleKey)) return false;
-                            seenTitles.add(titleKey);
-                            return true;
-                        })
                         .sort((a, b) => b.reading_level - a.reading_level);
+
+                    // Store all fragments for toggle
+                    setAllFragments(mappedFragments);
+
+                    // Deduplicate by page_url to get one representative fragment per page
+                    const seenPages = new Set();
+                    platformFragments = mappedFragments.filter(f => {
+                        const pageKey = f.page_url || f.url;
+                        if (seenPages.has(pageKey)) return false;
+                        seenPages.add(pageKey);
+                        return true;
+                    });
 
                     // Calculate reading level metrics from actual fragments
                     const readingLevels = platformFragments.map(f => f.reading_level).filter(r => r > 0);
@@ -816,18 +839,29 @@
                                         <div className="card" style={{gridColumn: 'span 2'}}>
                                             <div className="card-header">
                                                 <span className="card-title">Content by Readability (Hardest First)</span>
-                                                <span style={{fontSize: '0.75rem', color: '#71767b'}}>
-                                                    {metrics.fragments} fragments total • Click to view page
-                                                </span>
+                                                <div style={{display: 'flex', alignItems: 'center', gap: '1rem'}}>
+                                                    <label style={{fontSize: '0.75rem', color: '#71767b', display: 'flex', alignItems: 'center', gap: '0.5rem', cursor: 'pointer'}}>
+                                                        <input
+                                                            type="checkbox"
+                                                            checked={hideDuplicates}
+                                                            onChange={(e) => setHideDuplicates(e.target.checked)}
+                                                            style={{cursor: 'pointer'}}
+                                                        />
+                                                        Hide duplicates
+                                                    </label>
+                                                    <span style={{fontSize: '0.75rem', color: '#71767b'}}>
+                                                        {hideDuplicates ? metrics.fragments : allFragments.length} fragments {hideDuplicates ? '(unique)' : '(all)'}
+                                                    </span>
+                                                </div>
                                             </div>
                                             <div className="card-body">
-                                                {unhealthyContent.length === 0 ? (
+                                                {(hideDuplicates ? unhealthyContent : allFragments.slice(0, 10)).length === 0 ? (
                                                     <div style={{textAlign: 'center', padding: '2rem', color: '#71767b'}}>
                                                         No content found for this platform
                                                     </div>
                                                 ) : (
                                                     <ul className="topic-list">
-                                                        {unhealthyContent.map(content => (
+                                                        {(hideDuplicates ? unhealthyContent : allFragments.slice(0, 10)).map(content => (
                                                             <li key={content.id} className="topic-item"
                                                                 onClick={() => window.location.href = `dashboard-content.html?page_url=${encodeURIComponent((content.url || '').split('#')[0])}`}
                                                                 style={{cursor: 'pointer'}}>

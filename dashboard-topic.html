@@ -637,12 +637,12 @@
                     if (pageUrls.length > 0 && fragmentList.length < 10) {
                         const pageUrlPaths = pageUrls.map(u => getUrlPath(u));
 
-                        // Fetch more fragments for URL matching
+                        // Fetch more fragments for URL matching (Typesense max is 250)
                         const moreFragData = await tsSearch('content_fragments', {
                             q: '*',
                             query_by: 'title,content_text',
                             include_fields: 'id,url,title,content_text,reading_level,component_type',
-                            per_page: 500
+                            per_page: 250
                         });
 
                         const urlMatchedFragments = (moreFragData.hits || [])
